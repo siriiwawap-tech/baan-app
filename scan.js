@@ -76,7 +76,7 @@ function loadTesseract(){if(window.Tesseract)return Promise.resolve();return new
   s.src='https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';s.onload=res;s.onerror=()=>rej(new Error('โหลดตัวอ่านบิลไม่ได้ (ต้องต่อเน็ต)'));document.head.appendChild(s);});}
 function prog(label,p){$('scanProg').innerHTML=`<div class="loader"><span class="pencil">🖍️</span><div>${esc(label)}</div><div class="bar b"><i style="width:${Math.round((p||0)*100)}%"></i></div><small>${Math.round((p||0)*100)}%</small></div>`;}
 const GKEY='hm_gemini_key',GMODEL='hm_gemini_model',GAPI='https://generativelanguage.googleapis.com/v1beta/';
-const GEM_FALLBACK=['gemini-3.8-flash','gemini-2.5-flash','gemini-flash-latest','gemini-2.5-flash-lite'];
+const GEM_FALLBACK=['gemini-3.8-flash','gemini-3.5-flash','gemini-flash-latest','gemini-3.5-flash-lite','gemini-2.5-flash','gemini-2.5-flash-lite'];
 const cleanKey=k=>String(k||'').replace(/[\s\u200B-\u200D\uFEFF]+/g,'');
 function geminiKey(){try{return cleanKey(localStorage.getItem(GKEY));}catch(e){return '';}}
 let GEM_STEP=()=>{};
@@ -100,11 +100,37 @@ const isGone=e=>e.status===404||/no longer available|not found|is not supported|
 const isBusy=e=>e&&(e.status===429||e.status===500||e.status===503||/high demand|overloaded|rate limit|unavailable|try again later|resource exhausted/i.test(e.apiMsg||e.message||''));
 function friendlyGeminiError(e){
   const msg=String((e&& (e.apiMsg||e.message))||e||'');
-  if(e&& (e.status===401||e.status===403))return 'คีย์ Gemini ใช้ไม่ได้ ตรวจที่ตั้งค่า';
-  if(isBusy(e)||/HTTP 503|HTTP 429/.test(msg))return 'ตอนนี้ระบบอ่านบิลไม่ว่าง ลองใหม่อีกครั้งได้';
-  if(e&&e.timeout)return 'อ่านบิลนานเกินไป ลองใหม่หรือกรอกเองได้';
-  if(e&&e.network)return 'เชื่อมต่อระบบอ่านบิลไม่ได้ ตรวจเน็ตแล้วลองใหม่';
+  if(typeof navigator!=='undefined'&&navigator.onLine===false)return 'ไม่มีอินเทอร์เน็ต ต่อเน็ตแล้วลองใหม่';
+  if(e&&(e.status===401||e.status===403)||/api key not valid|invalid api key|permission denied|API_KEY/i.test(msg))return 'คีย์ Gemini ใช้ไม่ได้ ตรวจที่ตั้งค่า';
+  if(/quota|billing|exceeded your current|RESOURCE_EXHAUSTED/i.test(msg)&&!/high demand|overloaded/i.test(msg))return 'โควตา Gemini หมดแล้ว ลองใหม่ภายหลังหรือกรอกเอง';
+  if(isBusy(e)||/HTTP 503|HTTP 429/.test(msg))return 'Gemini ไม่ว่างชั่วคราว ลองใหม่อีกครั้งได้';
+  if(e&&e.timeout||/เกิน 120|หมดเวลา/.test(msg))return 'อ่านบิลนานเกินไป ลองใหม่หรือกรอกเองได้';
+  if(e&&e.network||/เชื่อมต่อไม่ได้|Failed to fetch|network/i.test(msg))return 'เชื่อมต่อ Gemini ไม่ได้ ตรวจเน็ตแล้วลองใหม่';
+  if(/ไม่ใช่ JSON|ไม่ส่งผลลัพธ์|อ่านยอดไม่ได้/.test(msg))return 'อ่านยอดจากรูปไม่สำเร็จ ลองใหม่หรือกรอกเองได้';
+  if(e&&e.status===404||/not found|no longer available/i.test(msg))return 'โมเดลอ่านบิลใช้ไม่ได้ชั่วคราว ลองใหม่อีกครั้ง';
   return 'อ่านบิลอัตโนมัติไม่สำเร็จ ลองใหม่หรือกรอกเองได้';
+}
+function thinkCfg(model){
+  const m=String(model||'');
+  if(/gemini-3/i.test(m)||/flash-latest/i.test(m))return {thinkingLevel:'LOW'};
+  if(/gemini-2\.5/i.test(m))return {thinkingBudget:0};
+  return null;
+}
+function replyText(j){
+  const parts=(((j||{}).candidates||[])[0]||{}).content;
+  const arr=(parts&&parts.parts)||[];
+  return arr.filter(p=>p&&!p.thought).map(p=>p.text||'').join('').trim();
+}
+function scanAmount(v){
+  if(typeof v==='number'&&isFinite(v))return v;
+  const n=Number(String(v==null?'':v).replace(/,/g,'').replace(/[^\d.]/g,''));
+  return isFinite(n)?n:0;
+}
+function scanDate(s){
+  s=String(s||'').trim();
+  const iso=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if(iso){let y=+iso[1];if(y>2400)y-=543;return y+'-'+iso[2]+'-'+iso[3];}
+  return (typeof parseReceipt==='function'&&parseReceipt(s).date)||'';
 }
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const isSchemaErr=e=>e.status===400&&/schema|response_?mime|responseMimeType|generation_?config/i.test(e.apiMsg||'');
@@ -116,7 +142,7 @@ function geminiCall(model,key,body,ms,ver){ver=ver||'v1beta';return gFetch(`http
 const JSON_HINT='\n\nตอบเป็น JSON ล้วนเท่านั้น ไม่มีข้อความอื่น รูปแบบ {"date":"","store":"","total":0,"items":[{"name":"","qty":1,"price":0}],"category":""}';
 function buildBody(base,lvl){const b=JSON.parse(JSON.stringify(base));const gc=b.generationConfig||{};
   if(gc.maxOutputTokens&&gc.maxOutputTokens<64)gc.maxOutputTokens=64;
-  if(lvl===0){gc.thinkingConfig={thinkingBudget:0};b.generationConfig=gc;}
+  if(lvl===0){if(Object.keys(gc).length)b.generationConfig=gc;}
   else if(lvl===1){if(Object.keys(gc).length)b.generationConfig=gc;}
   else{const hadSchema=!!gc.responseSchema||gc.responseMimeType==='application/json';
     if(lvl===2){const g2={};if(gc.temperature!=null)g2.temperature=gc.temperature;if(Object.keys(g2).length)b.generationConfig=g2;else delete b.generationConfig;}
@@ -144,13 +170,17 @@ async function geminiGenerate(key,body,opt){opt=Object.assign({timeout:45000,max
     let ai=Math.min(ATTEMPTS.length-1,Number(cfgGet()[model])||0);
     while(ai<ATTEMPTS.length){if(left()<3000){lastErr=new Error('หมดเวลารวม ('+Math.round(opt.total/1000)+' วินาที)');break;}
       const [ver,lvl]=ATTEMPTS[ai],b=buildBody(body,lvl),ms=Math.min(opt.timeout,left()),t0=Date.now();
+      if(lvl===0){const tc=thinkCfg(model);b.generationConfig=b.generationConfig||{};if(tc)b.generationConfig.thinkingConfig=tc;else delete b.generationConfig.thinkingConfig;}
       GEM_STEP('🤖 ลอง '+model+(ai?' (แบบง่าย '+ai+')':'')+'…');gdbg({req:{ver,model,lvl,body:shapeOf(b)}});
       let busyTries=0,ok=false;
       while(!ok){
-        try{const j=await geminiCall(model,key,b,ms,ver);cfgSet(model,ai);localStorage.setItem(GMODEL,model);gdbg({ok:model,ver,lvl,sec:(Date.now()-t0)/1000});
+        try{const j=await geminiCall(model,key,b,ms,ver);
+          if(opt.accept){try{opt.accept(j,model);}catch(pe){pe.parseFail=true;throw pe;}}
+          cfgSet(model,ai);localStorage.setItem(GMODEL,model);gdbg({ok:model,ver,lvl,sec:(Date.now()-t0)/1000});
           GEM_STEP('⚡ '+model+' ตอบใน '+((Date.now()-t0)/1000).toFixed(1)+' วิ');return {j,model};}
         catch(e){lastErr=e;gdbg({err:model,ver,lvl,status:e.status||null,msg:e.message});
           if(isBusy(e)&&busyTries<2&&left()>4000){busyTries++;GEM_STEP('⏳ '+model+' ไม่ว่าง ลองใหม่…');await sleep(700*busyTries);continue;}
+          if(e.parseFail){GEM_STEP('↪ คำตอบอ่านไม่ครบ ลองโมเดลอื่น');gdbg({parseFail:model,msg:String(e.message||e)});break;}
           GEM_STEP('↪ สลับไปโมเดลอื่น');
           if(e.status===400&&!/no longer available|deprecated/i.test(e.apiMsg||"")){ai++;ok=true;continue;}
           break;}
@@ -178,27 +208,61 @@ async function testGemKey(){const k=cleanKey($('gemKey').value)||geminiKey();if(
   try{localStorage.removeItem(GMODEL);localStorage.removeItem('hm_gemini_cfg');const {model}=await geminiGenerate(k,{contents:[{parts:[{text:'ตอบว่า ok'}]}],generationConfig:{maxOutputTokens:64,temperature:0}},{timeout:30000,maxModels:4,total:90000});GEM_STEP('✅ ใช้งานได้ · โมเดล: '+model);}
   catch(e){GEM_STEP('❌ ใช้ไม่ได้: '+((e&&e.message)||e));}finally{GEM_STEP=()=>{};}}
 /* ---------- Gemini: receipt OR bank slip ---------- */
-async function geminiReceipt(b64,key){const cats=S.lists['หมวดรายจ่าย']||[],icats=S.lists['หมวดรายรับ']||[];
-  const prompt=`คุณคือผู้ช่วยอ่านเอกสารการเงินภาษาไทย ดูรูปนี้แล้วตอบเป็น JSON ตาม schema เท่านั้น
-- docType: "slip" ถ้าเป็นสลิปโอนเงิน/หลักฐานการโอน (เช่น K PLUS/KBank, SCB, Krungthai/เป๋าตัง, Bangkok Bank, Krungsri, TTB, GSB/ออมสิน, PromptPay, TrueMoney) หรือ "receipt" ถ้าเป็นใบเสร็จ/บิลเงินสด (พิมพ์หรือลายมือ)
-- date: ISO YYYY-MM-DD แปลงปี พ.ศ. เป็น ค.ศ. (69→2026, 2569→2026) รองรับเดือนไทย เช่น 8 ก.ย. 69; time: HH:MM ถ้ามี
-- store: ใบเสร็จ=ชื่อร้านแบบแบรนด์มาตรฐาน (7-Eleven, Lotus's, Makro, Big C, Tops); สลิป=ชื่อผู้รับเงิน
-- total: ใบเสร็จใช้ "ยอดสุทธิ"; สลิปใช้จำนวนเงินที่โอน
-- items: เฉพาะใบเสร็จ {name, qty, price} แก้ตัวสะกดไทยให้ถูก ข้ามบรรทัด 0.00/แต้ม/สมาชิก/ภาษี/วิธีชำระ; สลิปให้เป็น []
-- slip: เฉพาะสลิป {sender, senderBank, receiver, receiverBank, ref (เลขที่รายการ/รหัสอ้างอิง), memo (บันทึกช่วยจำ)}
-- category: เลือกจากรายการนี้เท่านั้น: ${cats.join(', ')}`;
-  const body={contents:[{parts:[{text:prompt},{inline_data:{mime_type:'image/jpeg',data:b64}}]}],
+function readGeminiDoc(j){
+  const t=replyText(j);
+  if(!t)throw new Error('Gemini ไม่ส่งผลลัพธ์ ('+(((j||{}).promptFeedback||{}).blockReason||'ว่าง')+')');
+  const o=parseJsonLoose(t);
+  o.total=scanAmount(o.total||o.amount||o.grandTotal);
+  if(!(o.total>0))throw new Error('อ่านยอดไม่ได้');
+  o._raw=t;return o;
+}
+function looksLikeSlip(o){
+  if(o.docType==='slip')return true;
+  const sl=o.slip||{};
+  const s=[o.docType,o.store,sl.sender,sl.receiver,sl.senderBank,sl.receiverBank,sl.ref,sl.memo,o._raw].join(' ');
+  return /สลิป|โอนเงิน|โอนสำเร็จ|พร้อมเพย์|promptpay|เลขที่รายการ|SCB|K\+|K PLUS|กสิกร|ไทยพาณิชย์|กรุงไทย|กรุงเทพ|กรุงศรี|ทีทีบี|ออมสิน|TrueMoney/i.test(s);
+}
+async function geminiReceipt(b64,key){const cats=S.lists['หมวดรายจ่าย']||[];
+  const prompt=`อ่านรูปเอกสารการเงินภาษาไทยนี้ให้ครบ แล้วตอบ JSON ตาม schema เท่านั้น
+รูปอาจเป็นภาพหน้าจอมือถือแนวตั้ง ตัวหนังสือเล็ก ให้อ่านทุกบรรทัดที่เห็น
+
+แยกประเภท:
+- docType = "slip" ถ้าเป็นสลิปโอนเงินหรือหลักฐานโอน จาก SCB EASY, K PLUS/KBank, Krungthai NEXT/เป๋าตัง, Bangkok Bank, Krungsri, TTB, GSB/MyMo, พร้อมเพย์, TrueMoney
+- docType = "receipt" ถ้าเป็นใบเสร็จหรือบิลเงินสด พิมพ์หรือลายมือ
+ถ้ามีโลโก้ธนาคาร คำว่า โอนเงินสำเร็จ ผู้โอน ผู้รับ จำนวนเงิน หรือเลขที่รายการ ให้เป็น slip เสมอ แม้เป็นภาพแคปหน้าจอ
+
+วันที่:
+- date เป็น YYYY-MM-DD ปี ค.ศ.
+- ปี พ.ศ. ให้ลบ 543 เช่น 30 ธ.ค. 2569 = 2026-12-30, 30/12/69 = 2026-12-30
+- time เป็น HH:MM ถ้ามี
+
+สลิป:
+- total = จำนวนเงินที่โอน ไม่ใช่ค่าธรรมเนียม และไม่ใช่ยอดคงเหลือ
+- store = ชื่อผู้รับเงิน
+- slip.sender ผู้โอน, slip.receiver ผู้รับ, slip.senderBank และ slip.receiverBank ชื่อธนาคาร
+- slip.ref เลขที่รายการหรือรหัสอ้างอิง, slip.memo บันทึกช่วยจำหรือโน้ต
+- items = []
+
+ใบเสร็จ:
+- total = ยอดสุทธิที่จ่าย
+- store = ชื่อร้าน
+- items = รายการสินค้า {name, qty, price} ข้ามภาษี เงินทอน แต้ม
+
+category เลือกจากรายการนี้เท่านั้น: ${cats.join(', ')}
+ถ้าเป็นสลิปและบันทึกช่วยจำบอกหมวดได้ ให้เลือกหมวดที่ใกล้ที่สุด`;
+  const body={contents:[{parts:[{text:prompt},{inlineData:{mimeType:'image/jpeg',data:b64}}]}],
     generationConfig:{temperature:0.1,responseMimeType:'application/json',responseSchema:{type:'OBJECT',properties:{docType:{type:'STRING',enum:['receipt','slip']},date:{type:'STRING'},time:{type:'STRING'},store:{type:'STRING'},total:{type:'NUMBER'},
       items:{type:'ARRAY',items:{type:'OBJECT',properties:{name:{type:'STRING'},qty:{type:'NUMBER'},price:{type:'NUMBER'}},required:['name','price']}},
       slip:{type:'OBJECT',properties:{sender:{type:'STRING'},senderBank:{type:'STRING'},receiver:{type:'STRING'},receiverBank:{type:'STRING'},ref:{type:'STRING'},memo:{type:'STRING'}}},
-      category:{type:'STRING'}},required:['total']}}};
-  const {j,model:m}=await geminiGenerate(key,body,{timeout:60000,maxModels:6,total:120000});
-  let t='';try{t=j.candidates[0].content.parts.map(p=>p.text||'').join('');}catch(e){throw new Error('Gemini ไม่ส่งผลลัพธ์ ('+((j.promptFeedback&&j.promptFeedback.blockReason)||'ว่าง')+')');}
-  const o=parseJsonLoose(t);const d=/^\d{4}-\d{2}-\d{2}$/.test(o.date||'')?o.date:(parseReceipt(o.date||'').date||'');
-  const sl=o.slip||{},isSlip=o.docType==='slip';
-  return {kind:isSlip?'slip':'receipt',date:d,time:/^\d{1,2}:\d{2}/.test(o.time||'')?o.time.slice(0,5):'',store:o.store||(isSlip?sl.receiver||'':''),total:Number(o.total)||0,
-    items:isSlip?[]:(o.items||[]).filter(i=>Number(i.price)>0).map(i=>({name:i.name,qty:Number(i.qty)||1,price:Number(i.price)})),
-    slip:isSlip?{sender:sl.sender||'',senderBank:normBank(sl.senderBank||''),receiver:sl.receiver||o.store||'',receiverBank:normBank(sl.receiverBank||''),ref:String(sl.ref||'').replace(/\s/g,''),memo:sl.memo||''}:null,
+      category:{type:'STRING'}},required:['total','docType']}}};
+  const {j,model:m}=await geminiGenerate(key,body,{timeout:60000,maxModels:6,total:120000,accept:readGeminiDoc});
+  const o=readGeminiDoc(j);const t=o._raw;
+  const sl=o.slip||{},isSlip=looksLikeSlip(o);
+  const receiver=sl.receiver||o.store||'';
+  return {kind:isSlip?'slip':'receipt',date:scanDate(o.date),time:/^\d{1,2}:\d{2}/.test(o.time||'')?o.time.slice(0,5):'',
+    store:isSlip?receiver:(o.store||''),total:o.total,
+    items:isSlip?[]:(o.items||[]).filter(i=>scanAmount(i.price)>0).map(i=>({name:i.name,qty:Number(i.qty)||1,price:scanAmount(i.price)})),
+    slip:isSlip?{sender:sl.sender||'',senderBank:normBank(sl.senderBank||''),receiver:receiver,receiverBank:normBank(sl.receiverBank||''),ref:String(sl.ref||'').replace(/\s/g,''),memo:sl.memo||''}:null,
     category:cats.includes(o.category)?o.category:'',raw:t,engine:'🤖 Gemini ('+m+')'};}
 /* ---------- local bank slip parser ---------- */
 const BANKS=[[/k\s*plus|kbank|kasikorn|กสิกร/i,'กสิกรไทย'],[/scb|ไทยพาณิชย์|siam commercial/i,'ไทยพาณิชย์'],[/krungthai|ktb|กรุงไทย|เป๋าตัง/i,'กรุงไทย'],[/bangkok\s*bank|bbl|กรุงเทพ|bualuang|บัวหลวง/i,'กรุงเทพ'],
@@ -386,6 +450,20 @@ const toBlob=(c,q)=>new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error('t
 const blobB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=()=>rej(r.error);r.readAsDataURL(b);});
 async function smallJpeg(file){const d=await decodeImg(file,IMG_MAX);const c=d.src;const g=document.createElement('canvas');g.width=c.width;g.height=c.height;const x=g.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,g.width,g.height);x.drawImage(c,0,0);freeCanvas(c);
   const b=await toBlob(g,.8);freeCanvas(g);return b;}
+function scanFit(w,h){
+  const long=Math.max(w,h),short=Math.min(w,h);
+  let s=1;
+  if(short<1000&&long>0)s=Math.min(1.15,1000/short);
+  if(long*s>2200)s=2200/long;
+  if(w*h*s*s>2.8e6)s=Math.sqrt(2.8e6/(w*h));
+  return [Math.max(1,Math.round(w*s)),Math.max(1,Math.round(h*s))];
+}
+async function scanJpeg(file){
+  const d=await decodeImg(file,2200);const c=d.src;
+  const [w,h]=scanFit(c.width,c.height);
+  const g=document.createElement('canvas');g.width=w;g.height=h;const x=g.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,w,h);x.drawImage(c,0,0,w,h);freeCanvas(c);
+  const b=await toBlob(g,.86);freeCanvas(g);return b;
+}
 if(IOS&&STANDALONE){const l=$('scanLib');if(l)l.removeAttribute('multiple');}
 onScanFile=async function(inp){let files=[];try{files=[...(inp.files||[])];}catch(e){}
   plog({scan:'picked',id:inp.id,n:files.length,f:files.map(f=>[f.type,Math.round(f.size/1024)+'KB'])});if(!files.length)return;
@@ -414,8 +492,8 @@ analyzeScan=async function(f){const pos=SCANN-SCANQ.length,tok=++SCANTOK;SCAN_BL
     if(key&&navigator.onLine!==false){const g0=Date.now();let gm='🤖 Gemini กำลังอ่าน…';const tick=()=>{if(SCANTOK===tok)prog(gm+' ⏱️ '+Math.round((Date.now()-g0)/1000)+' วิ',Math.min(.95,.1+(Date.now()-g0)/120000));
         const p=$('scanProg');if(p&&!p.querySelector('.skipbtn'))p.insertAdjacentHTML('beforeend','<button class="btn sm ghost skipbtn" onclick="scanSkip()">✋ ข้าม ไปกรอกเอง</button>');};
       tick();const iv=setInterval(tick,1000);GEM_STEP=m=>{gm=m;};
-      try{let b64=await blobB64(f);const pr=geminiReceipt(b64,key);b64=null;res=await Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>rej(new Error('เกิน 120 วิ')),120000))]);}
-      catch(e){why=e.friendly||friendlyGeminiError(e);}finally{clearInterval(iv);GEM_STEP=()=>{};}}
+      try{let b64=await blobB64(f);const pr=geminiReceipt(b64,key);b64=null;res=await Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>{const x=new Error('อ่านบิลนานเกินไป');x.timeout=true;rej(x);},120000))]);}
+      catch(e){why=e.friendly||friendlyGeminiError(e);gdbg({scan:'gemini fail',status:e.status||null,msg:String(e.apiMsg||e.message||e).slice(0,240)});}finally{clearInterval(iv);GEM_STEP=()=>{};}}
     else if(!IOS){try{res=await runTess(f);}catch(e){why=e.message||String(e);}}
     else why='ยังไม่มีคีย์ Gemini ใส่ที่ตั้งค่า หรือกรอกเองได้';
   }catch(e){why=friendlyGeminiError(e);plog({scan:'analyze fail',m:why});}
@@ -469,7 +547,7 @@ scanNext=function(){if(STRIP[SIDX]&&STRIP[SIDX].st==='cur')STRIP[SIDX].st='skip'
   if(!SCANQ.length){plog({scan:'queue done'});stripEnd();scanCleanup(true);$('scanProg').innerHTML='';return;}
   let f=SCANQ.shift();SIDX++;if(STRIP[SIDX])STRIP[SIDX].st='cur';renderStrip();plog({scan:'next',i:SIDX+1,of:STRIP.length,kb:Math.round(f.size/1024)});
   prog(`📐 ย่อรูปใบที่ ${SIDX+1}/${STRIP.length}…`,.03);
-  smallJpeg(f).then(b=>{f=null;plog({scan:'shrunk',kb:Math.round(b.size/1024)});return analyzeScan(b);})
+  scanJpeg(f).then(b=>{f=null;plog({scan:'shrunk',kb:Math.round(b.size/1024)});return analyzeScan(b);})
    .catch(e=>{f=null;plog({scan:'shrink fail',m:String(e.message||e)});toast('😿 '+(e.message||e));SCAN={kind:'receipt',date:S.today,store:'',total:0,items:[],thumb:'',engine:'✋ กรอกเอง (เปิดรูปไม่ได้)',pos:SIDX+1,type:'รายจ่าย'};SCAN_LOCK=SCAN;$('scanProg').innerHTML='';renderScanForm();});};
 // pos/thumb into strip whenever the form renders
 {const _r=renderScanForm;renderScanForm=function(){if(SCAN&&SIDX>=0){SCAN.pos=SIDX+1;if(STRIP[SIDX]&&SCAN.thumb)STRIP[SIDX].thumb=SCAN.thumb;renderStrip();}SCANN=Math.max(STRIP.length,1);return _r.apply(this,arguments);};}
