@@ -12,7 +12,7 @@ let pin='';const el=document.getElementById('lock'),dots=()=>document.querySelec
 function draw(){dots().forEach((d,i)=>d.classList.toggle('on',i<pin.length))}
 async function check(){const ok=(await sha(pin))===H;
  if(ok){sessionStorage.setItem(K,'1');el.classList.add('hide');msg.textContent='';pin='';draw();}
- else{const b=document.getElementById('lockBox');b.classList.remove('shake');void b.offsetWidth;b.classList.add('shake');msg.textContent='รหัสไม่ถูกต้อง ลองใหม่นะ 🥺';if(navigator.vibrate)navigator.vibrate(150);setTimeout(()=>{pin='';draw()},350);}}
+ else{const b=document.getElementById('lockBox');b.classList.remove('shake');void b.offsetWidth;b.classList.add('shake');msg.textContent='รหัสไม่ถูกต้อง ลองใหม่อีกครั้ง';if(navigator.vibrate)navigator.vibrate(150);setTimeout(()=>{pin='';draw()},350);}}
 function press(k){if(k==='del'){pin=pin.slice(0,-1);draw();return}if(pin.length>=4)return;pin+=k;draw();msg.textContent='';if(pin.length===4)setTimeout(check,120)}
 document.getElementById('lockPad').addEventListener('click',e=>{const b=e.target.closest('button[data-k]');if(b)press(b.dataset.k)});
 document.addEventListener('keydown',e=>{if(el.classList.contains('hide'))return;if(/^[0-9]$/.test(e.key))press(e.key);else if(e.key==='Backspace')press('del')});

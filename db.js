@@ -22,6 +22,10 @@ function emptyDB(){const d={v:1,seq:1,lists:JSON.parse(JSON.stringify(DEFAULT_LI
 let DB=(()=>{try{const d=JSON.parse(localStorage.getItem(LS_KEY));if(d&&d.v){TABLES.forEach(t=>d[t]=d[t]||[]);d.lists=Object.assign({},DEFAULT_LISTS,d.lists||{});d.settings=Object.assign({},DEFAULT_SETTINGS,d.settings||{});return d;}}catch(e){}return emptyDB();})();
 function persist(){try{localStorage.setItem(LS_KEY,JSON.stringify(DB));}catch(e){alert('บันทึกไม่สำเร็จ (พื้นที่เต็ม?) '+e.message);throw e;}}
 const newId=()=>DB.seq++;
+const nowIso=()=>new Date().toISOString();
+const ledId=r=>String((r&&(r.id||r._row))||'');
+function newLedgerId(){return 'L'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
+function findLed(id){const s=String(id);return DB.led.find(x=>ledId(x)===s||String(x._row)===s);}
 const num_=v=>{const n=Number(v);return isNaN(n)?0:n;};
 const pad=n=>String(n).padStart(2,'0');
 const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
@@ -59,18 +63,12 @@ function savBalances(){const m=todayStr_().slice(0,7);const by={};
   const arr=Object.values(by);const tot=['รวมทั้งหมด',arr.reduce((s,a)=>s+a[1],0),arr.reduce((s,a)=>s+a[2],0)];return arr.concat([tot]);}
 
 /* ---------- maintenance ---------- */
-function maintenance(){const t=todayStr_();let ch=false;
-  DB.todo.forEach(r=>{if(r['เสร็จแล้ว']&&['รายวัน','รายสัปดาห์','รายเดือน'].includes(r['ความถี่'])&&r['กำหนดทำ']&&r['กำหนดทำ']<=t){r['เสร็จแล้ว']=false;ch=true;}});
-  // สร้างบิลประจำเดือนนี้ + เดือนหน้าอัตโนมัติ
-  const now=new Date();[0,1].forEach(k=>{const mo=ymd(new Date(now.getFullYear(),now.getMonth()+k,1));
-    (DB.lists['ประเภทบิล']||[]).forEach(bt=>{if(!DB.util.some(b=>b['เดือน']===mo&&b['ประเภทบิล']===bt)){
-      const dd=new Date(now.getFullYear(),now.getMonth()+k,Math.min(28,num_(DB.settings.billDay)||15));
-      DB.util.push({_row:newId(),'เดือน':mo,'ประเภทบิล':bt,'ผู้ให้บริการ':'','จำนวนเงิน (บาท)':'','วันครบกำหนด':ymd(dd),'ชำระแล้ว':false,'วันที่ชำระ':'','หมายเหตุ':''});ch=true;}});});
-  if(ch)persist();}
+/* Hidden modules stay in localStorage. Do not auto-create bills or reset chores. */
+function maintenance(){}
 
 /* ---------- API (same names as Code.gs) ---------- */
 const LOCAL={
-  getInit(){maintenance();return {lists:DB.lists,today:todayStr_(),settings:DB.settings};},
+  getInit(){return {lists:DB.lists,today:todayStr_(),settings:DB.settings};},
   getDashboard(){const t=todayStr_(),m=t.slice(0,7),wk=mondayStr(t);const L=DB.led;
     const sum=(f,type)=>L.filter(r=>r['ประเภท']===type&&f(r['วันที่'])).reduce((s,r)=>s+num_(r['จำนวนเงิน (บาท)']),0);
     const inc=sum(d=>d.startsWith(m),'รายรับ'),exp=sum(d=>d.startsWith(m),'รายจ่าย');
@@ -87,10 +85,23 @@ const LOCAL={
     const bills=LOCAL.getBills(true).filter(b=>!b['ชำระแล้ว']&&b['วันครบกำหนด']&&b['วันครบกำหนด']<=soon).slice(0,8);
     const todos=LOCAL.getTodos().filter(x=>x['สถานะ']==='วันนี้'||x['สถานะ']==='เกินกำหนด');
     return {kpi,low,cats,bills,todos,menu:LOCAL.getMenu(t,1)[0],today:t};},
-  addLedger(e){if(!e||!num_(e.amount))throw new Error('กรุณาใส่จำนวนเงิน');const id=newId();
-    DB.led.push({_row:id,'วันที่':e.date||todayStr_(),'ประเภท':e.type||'รายจ่าย','หมวดหมู่':e.category||'อื่นๆ','รายการ':e.item||'','จำนวนเงิน (บาท)':num_(e.amount),'วิธีชำระ':e.method||'','หมายเหตุ':e.note||''});persist();return {ok:true,row:id};},
-  getLedger(limit){return clone(DB.led).sort((a,b)=>String(b['วันที่']).localeCompare(String(a['วันที่']))||b._row-a._row).slice(0,limit||30);},
-  deleteLedger(row){DB.led=DB.led.filter(x=>x._row!==Number(row));persist();return {ok:true};},
+  addLedger(e){if(!e||!num_(e.amount))throw new Error('กรุณาใส่จำนวนเงิน');const id=newLedgerId();
+    const row={_row:id,id:String(id),'วันที่':e.date||todayStr_(),'ประเภท':e.type||'รายจ่าย','หมวดหมู่':e.category||'อื่นๆ','รายการ':e.item||'','จำนวนเงิน (บาท)':num_(e.amount),'วิธีชำระ':e.method||'','หมายเหตุ':e.note||'',updatedAt:nowIso()};
+    if(e.type==='รายรับ'){if(e.from)row['เงินจากใคร']=e.from;}
+    else{if(e.forWho)row['ของใคร/จ่ายให้ใคร']=e.forWho;if(e.paidBy)row['จ่ายโดย']=e.paidBy;}
+    DB.led.push(row);persist();return {ok:true,row:id};},
+  updateLedger(e){const r=findLed(e&&(e.id||e._row||e.row));if(!r)throw new Error('ไม่พบรายการ');
+    if(e.amount!==undefined&&!num_(e.amount))throw new Error('กรุณาใส่จำนวนเงิน');
+    if(e.date)r['วันที่']=e.date;if(e.type)r['ประเภท']=e.type;if(e.category)r['หมวดหมู่']=e.category;
+    if(e.item!==undefined)r['รายการ']=e.item;if(e.amount!==undefined)r['จำนวนเงิน (บาท)']=num_(e.amount);
+    if(e.method!==undefined)r['วิธีชำระ']=e.method;if(e.note!==undefined)r['หมายเหตุ']=e.note;
+    if(r['ประเภท']==='รายรับ'){r['เงินจากใคร']=e.from||'';delete r['ของใคร/จ่ายให้ใคร'];delete r['จ่ายโดย'];}
+    else{r['ของใคร/จ่ายให้ใคร']=e.forWho||'';if(e.paidBy!==undefined)r['จ่ายโดย']=e.paidBy;delete r['เงินจากใคร'];}
+    r.updatedAt=nowIso();r.id=ledId(r);persist();return {ok:true,row:r._row};},
+  getLedger(limit){return clone(DB.led).sort((a,b)=>String(b['วันที่']).localeCompare(String(a['วันที่']))||String(ledId(b)).localeCompare(String(ledId(a)))).slice(0,limit||30);},
+  deleteLedger(row){const id=String(row);const r=findLed(id);DB.led=DB.led.filter(x=>ledId(x)!==id);
+    DB.ledDel=(DB.ledDel||[]).filter(t=>String(t.id)!==id);DB.ledDel.push({id,deleted:true,updatedAt:nowIso()});
+    persist();return {ok:true,had:!!r};},
   getInventory(){return DB.inv.map(decInv);},
   saveInventory(o){let r=o._row&&find('inv',o._row);if(!r){r={_row:newId()};DB.inv.push(r);}
     Object.assign(r,{'รายการ':o['รายการ'],'ที่เก็บ':o['ที่เก็บ']||'','จำนวน':o['จำนวน']===''?'':num_(o['จำนวน']),'หน่วย':o['หน่วย']||'','วันที่ซื้อ':o['วันที่ซื้อ']||'','วันหมดอายุ':o['วันหมดอายุ']||'',
@@ -183,10 +194,16 @@ const DEFAULT_MEMBERS=[['พ่อ','👨'],['แม่','👩'],['ว่าน'
   DB.members.forEach(m=>{if(!L.includes(m.name)){L.push(m.name);ch=true;}});
   if((DB.v||1)<4){DB.v=4;ch=true;}
   if(ch){try{localStorage.setItem(LS_KEY,JSON.stringify(DB));}catch(e){}}})();
+(function migrateLedgerSync(){let ch=false;
+  if(!Array.isArray(DB.ledDel)){DB.ledDel=[];ch=true;}
+  (DB.led||[]).forEach(r=>{if(!r.id){r.id=String(r._row);ch=true;}if(!r.updatedAt){r.updatedAt='2000-01-01T00:00:00.000Z';ch=true;}});
+  if((DB.v||1)<28){DB.v=28;ch=true;}
+  if(ch){try{localStorage.setItem(LS_KEY,JSON.stringify(DB));}catch(e){}}})();
 const _addLedger=LOCAL.addLedger;
-LOCAL.addLedger=function(e){const r=_addLedger(e);const row=DB.led.find(x=>x._row===r.row)||DB.led[DB.led.length-1];
+LOCAL.addLedger=function(e){const r=_addLedger(e);const row=findLed(r.row)||DB.led[DB.led.length-1];
   if(row&&e){if(e.type==='รายรับ'){row['เงินจากใคร']=e.from||'';}else{row['ของใคร/จ่ายให้ใคร']=e.forWho||'';row['จ่ายโดย']=e.paidBy||'';}
-    if(e.store)row['ร้านค้า']=e.store;if(e.items)row['รายการย่อย']=e.items;if(e.receipt)row['ใบเสร็จ']=e.receipt;persist();}
+    if(e.store)row['ร้านค้า']=e.store;if(e.items)row['รายการย่อย']=e.items;if(e.receipt)row['ใบเสร็จ']=e.receipt;
+    row.updatedAt=row.updatedAt||nowIso();row.id=ledId(row);persist();}
   return r;};
 LOCAL.saveMember=function(o){if(!o.name||!o.name.trim())throw new Error('ใส่ชื่อก่อนนะ');let m=DB.members.find(x=>x.id===o.id);
   const old=m&&m.name;if(!m){m={id:newId()};DB.members.push(m);}Object.assign(m,{name:o.name.trim(),emoji:o.emoji||'🙂',photo:o.photo||'',kind:o.kind||'person'});
