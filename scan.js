@@ -97,6 +97,16 @@ async function listGeminiModels(key){const all=[];let tok='';
   const stable=ms.filter(n=>!/preview|exp/i.test(n)),pool=stable.length?stable:ms;
   return pool.sort((a,b)=>verNum(b)-verNum(a)||(/lite/.test(a)-/lite/.test(b))||a.length-b.length);}
 const isGone=e=>e.status===404||/no longer available|not found|is not supported|deprecated|unknown model/i.test(e.apiMsg||e.message||'');
+const isBusy=e=>e&&(e.status===429||e.status===500||e.status===503||/high demand|overloaded|rate limit|unavailable|try again later|resource exhausted/i.test(e.apiMsg||e.message||''));
+function friendlyGeminiError(e){
+  const msg=String((e&& (e.apiMsg||e.message))||e||'');
+  if(e&& (e.status===401||e.status===403))return 'คีย์ Gemini ใช้ไม่ได้ ตรวจที่ตั้งค่า';
+  if(isBusy(e)||/HTTP 503|HTTP 429/.test(msg))return 'ตอนนี้ระบบอ่านบิลไม่ว่าง ลองใหม่อีกครั้งได้';
+  if(e&&e.timeout)return 'อ่านบิลนานเกินไป ลองใหม่หรือกรอกเองได้';
+  if(e&&e.network)return 'เชื่อมต่อระบบอ่านบิลไม่ได้ ตรวจเน็ตแล้วลองใหม่';
+  return 'อ่านบิลอัตโนมัติไม่สำเร็จ ลองใหม่หรือกรอกเองได้';
+}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const isSchemaErr=e=>e.status===400&&/schema|response_?mime|responseMimeType|generation_?config/i.test(e.apiMsg||'');
 const suggested=e=>((e.apiMsg||e.message||'').match(/models\/([a-z0-9][a-z0-9.\-]*[a-z0-9])/gi)||[]).map(s=>s.replace(/^models\//i,''));
 const GDBG=[];function gdbg(o){GDBG.push(new Date().toLocaleTimeString('th-TH')+' '+JSON.stringify(o));if(GDBG.length>60)GDBG.shift();const el=$('gemDbg');if(el)el.textContent=GDBG.join('\n');}
@@ -120,30 +130,39 @@ async function geminiGenerate(key,body,opt){opt=Object.assign({timeout:45000,max
   const deadline=Date.now()+opt.total,left=()=>deadline-Date.now();
   const queue=[],tried=new Set(),add=(arr,front)=>{arr=arr.filter(n=>n&&!tried.has(n)&&!queue.includes(n));front?queue.unshift(...arr):queue.push(...arr);};
   const cached=localStorage.getItem(GMODEL);if(cached)add([cached]);
+  add(GEM_FALLBACK);
   let listed=false;const doList=async()=>{if(listed)return;listed=true;GEM_STEP('🔎 ค้นหาโมเดลที่ใช้ได้…');
     try{const ms=await listGeminiModels(key);const lite=ms.find(n=>/lite/.test(n)),full=ms.filter(n=>!/lite/.test(n));
       GEM_STEP('📋 พบ '+ms.length+' โมเดล: '+(ms[0]||'-'));gdbg({list:ms});
-      add([full[0],lite,...['gemini-2.5-flash','gemini-flash-latest'].filter(n=>ms.includes(n)),full[1]].filter(Boolean));}
-    catch(e){GEM_STEP('⚠️ '+e.message+' → ลองรายชื่อสำรอง');gdbg({listError:e.message});}
+      add([full[0],lite,...['gemini-2.5-flash','gemini-flash-latest','gemini-2.5-flash-lite'].filter(n=>ms.includes(n)),full[1],...ms].filter(Boolean));}
+    catch(e){GEM_STEP('⚠️ ใช้รายชื่อสำรอง');gdbg({listError:e.message});}
     add(GEM_FALLBACK);};
-  if(!queue.length)await doList();
+  await doList();
   let lastErr=null,models=0;
-  for(let guard=0;guard<10;guard++){if(!queue.length){if(listed)break;await doList();if(!queue.length)break;}
+  for(let guard=0;guard<16;guard++){if(!queue.length){if(listed)break;await doList();if(!queue.length)break;}
     if(models>=opt.maxModels)break;const model=queue.shift();if(tried.has(model))continue;tried.add(model);models++;
     let ai=Math.min(ATTEMPTS.length-1,Number(cfgGet()[model])||0);
     while(ai<ATTEMPTS.length){if(left()<3000){lastErr=new Error('หมดเวลารวม ('+Math.round(opt.total/1000)+' วินาที)');break;}
       const [ver,lvl]=ATTEMPTS[ai],b=buildBody(body,lvl),ms=Math.min(opt.timeout,left()),t0=Date.now();
       GEM_STEP('🤖 ลอง '+model+(ai?' (แบบง่าย '+ai+')':'')+'…');gdbg({req:{ver,model,lvl,body:shapeOf(b)}});
-      try{const j=await geminiCall(model,key,b,ms,ver);cfgSet(model,ai);localStorage.setItem(GMODEL,model);gdbg({ok:model,ver,lvl,sec:(Date.now()-t0)/1000});
-        GEM_STEP('⚡ '+model+' ตอบใน '+((Date.now()-t0)/1000).toFixed(1)+' วิ');return {j,model};}
-      catch(e){lastErr=e;gdbg({err:model,ver,lvl,status:e.status||null,msg:e.message});GEM_STEP('❌ '+model+': '+e.message);
-        if(e.status===400&&!/no longer available|deprecated/i.test(e.apiMsg||"")){ai++;continue;}  // any 400 → simpler body / v1
-        break;}}
+      let busyTries=0,ok=false;
+      while(!ok){
+        try{const j=await geminiCall(model,key,b,ms,ver);cfgSet(model,ai);localStorage.setItem(GMODEL,model);gdbg({ok:model,ver,lvl,sec:(Date.now()-t0)/1000});
+          GEM_STEP('⚡ '+model+' ตอบใน '+((Date.now()-t0)/1000).toFixed(1)+' วิ');return {j,model};}
+        catch(e){lastErr=e;gdbg({err:model,ver,lvl,status:e.status||null,msg:e.message});
+          if(isBusy(e)&&busyTries<2&&left()>4000){busyTries++;GEM_STEP('⏳ '+model+' ไม่ว่าง ลองใหม่…');await sleep(700*busyTries);continue;}
+          GEM_STEP('↪ สลับไปโมเดลอื่น');
+          if(e.status===400&&!/no longer available|deprecated/i.test(e.apiMsg||"")){ai++;ok=true;continue;}
+          break;}
+      }
+      if(!(lastErr&&lastErr.status===400))break;
+    }
     if(left()<3000)break;
     if(lastErr&&(lastErr.status===401||lastErr.status===403))throw lastErr;
     if(model===localStorage.getItem(GMODEL))localStorage.removeItem(GMODEL);
-    if(lastErr)add(suggested(lastErr),true);if(!listed&&!queue.length)await doList();}
-  throw lastErr||new Error('ไม่พบโมเดล Gemini ที่ใช้ได้');}
+    if(lastErr)add(suggested(lastErr),true);if(!listed)await doList();}
+  const err=lastErr||new Error('ไม่พบโมเดล Gemini ที่ใช้ได้');
+  err.friendly=friendlyGeminiError(err);throw err;}
 const parseJsonLoose=t=>{try{return JSON.parse(t);}catch(e){const m=String(t).match(/\{[\s\S]*\}/);if(m){try{return JSON.parse(m[0]);}catch(e2){}}throw new Error('Gemini ตอบกลับไม่ใช่ JSON ที่อ่านได้');}};
 function preprocess(canvas){let c=canvas;const mx=Math.max(c.width,c.height);
   if(mx<1200){const k=mx<600?3:2,u=document.createElement('canvas');u.width=c.width*k;u.height=c.height*k;const ux=u.getContext('2d');ux.imageSmoothingQuality='high';ux.drawImage(c,0,0,u.width,u.height);c=u;}
@@ -173,7 +192,7 @@ async function geminiReceipt(b64,key){const cats=S.lists['หมวดราย�
       items:{type:'ARRAY',items:{type:'OBJECT',properties:{name:{type:'STRING'},qty:{type:'NUMBER'},price:{type:'NUMBER'}},required:['name','price']}},
       slip:{type:'OBJECT',properties:{sender:{type:'STRING'},senderBank:{type:'STRING'},receiver:{type:'STRING'},receiverBank:{type:'STRING'},ref:{type:'STRING'},memo:{type:'STRING'}}},
       category:{type:'STRING'}},required:['total']}}};
-  const {j,model:m}=await geminiGenerate(key,body,{timeout:60000,maxModels:4,total:120000});
+  const {j,model:m}=await geminiGenerate(key,body,{timeout:60000,maxModels:6,total:120000});
   let t='';try{t=j.candidates[0].content.parts.map(p=>p.text||'').join('');}catch(e){throw new Error('Gemini ไม่ส่งผลลัพธ์ ('+((j.promptFeedback&&j.promptFeedback.blockReason)||'ว่าง')+')');}
   const o=parseJsonLoose(t);const d=/^\d{4}-\d{2}-\d{2}$/.test(o.date||'')?o.date:(parseReceipt(o.date||'').date||'');
   const sl=o.slip||{},isSlip=o.docType==='slip';
@@ -238,7 +257,7 @@ function renderScanForm(){const p=SCAN,t=S.today||todayStr_(),isSlip=p.kind==='s
   const ml=(S.lists['วิธีชำระ']||[]).slice();if(meth&&!ml.includes(meth))ml.unshift(meth);
   const remain=SCANQ.length;
   $('scanForm').innerHTML=`${p.thumb?`<img class="rcpt" src="${p.thumb}" alt="">`:''}
-  <div class="demo">${isSlip?'<span class="kbadge">🏦 สลิปโอนเงิน</span> ':'<span class="kbadge r">🧾 ใบเสร็จ</span> '}${SCANN>1?`<b>ใบที่ ${p.pos}/${SCANN}</b> · `:''}อ่านโดย: <b>${esc(p.engine||'')}</b>${p.why?`<br><small>${esc(p.why)}</small>`:''}<br>✨ ตรวจ/แก้ข้อมูลให้ถูกก่อนบันทึกนะ</div>
+  <div class="demo">${isSlip?'<span class="kbadge">🏦 สลิปโอนเงิน</span> ':'<span class="kbadge r">🧾 ใบเสร็จ</span> '}${SCANN>1?`<b>ใบที่ ${p.pos}/${SCANN}</b> · `:''}อ่านโดย: <b>${esc(p.engine||'')}</b><br>ตรวจยอดก่อนบันทึก</div>
   <div class="seg" style="margin-top:8px"><button class="${inc?'out':'on out'}" onclick="scSetType('รายจ่าย')">💸 รายจ่าย</button><button class="${inc?'on in':'in'}" onclick="scSetType('รายรับ')">💰 รายรับ</button></div>
   <div class="row"><div><label>📅 วันที่</label><input id="scDate" type="date" value="${p.date||t}"></div>${isSlip?`<div style="flex:0 0 96px"><label>⏰ เวลา</label><input id="scTime" type="time" value="${esc(p.time||'')}"></div>`:''}</div>
   <label>💰 ${isSlip?'จำนวนเงินที่โอน':'ยอดรวม'}</label><input id="scTotal" type="number" inputmode="decimal" class="amount" style="font-size:22px" value="${p.total||''}">
@@ -285,7 +304,7 @@ async function saveScan(){const btn=$('scSave');try{
   try{scheduleSync();}catch(e){}
   toast('บันทึกแล้ว ✅ '+baht(amt)+note);
   if(SCANQ.length){scanNext();return;}
-  SCAN=null;SCANN=0;$('scanForm').innerHTML='';loadScan();HILITE=row._row;go('home');
+  SCAN=null;SCANN=0;$('scanForm').innerHTML='';HILITE=row._row;if(typeof refreshViews==='function')refreshViews();else go('home');
 }catch(e){toast('😿 บันทึกไม่สำเร็จ: '+(e.message||e));if(btn){btn.disabled=false;btn.textContent='💾 บันทึกลงบัญชี';}}}
 
 /* ---- v4.js 460-461 ---- */
@@ -308,7 +327,7 @@ decodeImg=async function(file){const errs=[];
   throw new Error(/heic|heif/i.test(file.type+file.name)?'เปิดรูป HEIC ไม่ได้ ลองแคปหน้าจอรูปนั้นแล้วเลือกใหม่ หรือตั้งกล้องเป็น “เข้ากันได้มากที่สุด”':'อ่านรูปนี้ไม่ได้ ('+(file.type||'ไม่ทราบชนิด')+')');};
 onScanFile=async function(inp){let files=[];try{files=[...(inp.files||[])];}catch(e){}
   gdbg({scan:'change',id:inp.id,n:files.length,files:files.map(f=>[f.type,f.size,(f.name||'').slice(-12)])});if(!files.length)return;
-  try{if(S.page!=='scan')go('scan');prog('📥 ได้รับรูปแล้ว กำลังเปิด…',.01);
+  try{if(S.page!=='home')go('home');prog('📥 ได้รับรูปแล้ว กำลังเปิด…',.01);
     const blobs=[];for(const f of files){try{const buf=await readBytes(f);const type=sniffType(buf,f);blobs.push(new File([buf],f.name||('scan.'+type.split('/')[1]),{type}));}
       catch(e){gdbg({scan:'read fail',m:String(e&&e.message||e)});blobs.push(f);}}
     try{inp.value='';}catch(e){}
@@ -370,7 +389,7 @@ async function smallJpeg(file){const d=await decodeImg(file,IMG_MAX);const c=d.s
 if(IOS&&STANDALONE){const l=$('scanLib');if(l)l.removeAttribute('multiple');}
 onScanFile=async function(inp){let files=[];try{files=[...(inp.files||[])];}catch(e){}
   plog({scan:'picked',id:inp.id,n:files.length,f:files.map(f=>[f.type,Math.round(f.size/1024)+'KB'])});if(!files.length)return;
-  try{if(S.page!=='scan')go('scan');prog('📥 ได้รับรูปแล้ว กำลังย่อรูป…',.02);const out=[];
+  try{if(S.page!=='home')go('home');prog('📥 ได้รับรูปแล้ว กำลังย่อรูป…',.02);const out=[];
     for(let i=0;i<files.length;i++){prog(`📐 ย่อรูป ${i+1}/${files.length}…`,.03);try{const b=await smallJpeg(files[i]);out.push(b);plog({scan:'shrunk',kb:Math.round(b.size/1024)});}
       catch(e){toast('😿 '+(e.message||e));plog({scan:'shrink fail',m:String(e.message||e)});}await new Promise(r=>setTimeout(r,30));}
     try{inp.value='';}catch(e){}
@@ -389,23 +408,25 @@ analyzeScan=async function(f){const pos=SCANN-SCANQ.length,tok=++SCANTOK;SCAN_BL
   window.scanSkip=()=>{SCANTOK++;finish(null,'กรอกเอง');};
   const finish=(r,w)=>{const base={kind:'receipt',date:S.today||todayStr_(),store:'',total:0,items:[],slip:null,engine:'✋ กรอกเอง'+(w?' ('+w+')':'')};
     SCAN=Object.assign(base,r||{},{thumb,why:w||'',pos,type:(r&&r.type)||'รายจ่าย',canLocal:!r});SCAN_LOCK=SCAN;$('scanProg').innerHTML='';renderScanForm();
-    if(!r)$('scanForm').insertAdjacentHTML('afterbegin',`<button class="btn full lav" id="tessBtn" onclick="scanLocal()">🖍️ ลองอ่านในเครื่อง (ช้า ใช้แรมเยอะ)</button>`);saveDraft();plog({scan:'form',engine:SCAN.engine});};
+    if(!r){$('scanForm').insertAdjacentHTML('afterbegin',`<div class="failbox"><p>${esc(w||'อ่านบิลอัตโนมัติไม่สำเร็จ')}</p><button class="btn full sec" type="button" onclick="retryScan()">ลองอ่านอีกครั้ง</button></div><button class="btn full ghost" id="tessBtn" onclick="scanLocal()">ลองอ่านในเครื่อง</button>`);}
+    saveDraft();plog({scan:'form',engine:SCAN.engine});};
   try{prog('กำลังเตรียมรูป…',.05);thumb=(await compressImg(f,240,.6)).url;const key=geminiKey();
     if(key&&navigator.onLine!==false){const g0=Date.now();let gm='🤖 Gemini กำลังอ่าน…';const tick=()=>{if(SCANTOK===tok)prog(gm+' ⏱️ '+Math.round((Date.now()-g0)/1000)+' วิ',Math.min(.95,.1+(Date.now()-g0)/120000));
         const p=$('scanProg');if(p&&!p.querySelector('.skipbtn'))p.insertAdjacentHTML('beforeend','<button class="btn sm ghost skipbtn" onclick="scanSkip()">✋ ข้าม ไปกรอกเอง</button>');};
       tick();const iv=setInterval(tick,1000);GEM_STEP=m=>{gm=m;};
       try{let b64=await blobB64(f);const pr=geminiReceipt(b64,key);b64=null;res=await Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>rej(new Error('เกิน 120 วิ')),120000))]);}
-      catch(e){why='Gemini ใช้ไม่ได้: '+(e.message||e);}finally{clearInterval(iv);GEM_STEP=()=>{};}}
+      catch(e){why=e.friendly||friendlyGeminiError(e);}finally{clearInterval(iv);GEM_STEP=()=>{};}}
     else if(!IOS){try{res=await runTess(f);}catch(e){why=e.message||String(e);}}
-    else why='ไม่มี Gemini key – ใส่ที่ ⚙️ ตั้งค่า หรือกดอ่านในเครื่อง';
-  }catch(e){why=e.message||String(e);plog({scan:'analyze fail',m:why});}
-  if(SCANTOK!==tok)return;if(why&&!res)toast('😿 '+why);finish(res,res?'':why);};
+    else why='ยังไม่มีคีย์ Gemini ใส่ที่ตั้งค่า หรือกรอกเองได้';
+  }catch(e){why=friendlyGeminiError(e);plog({scan:'analyze fail',m:why});}
+  if(SCANTOK!==tok)return;finish(res,res?'':why);};
+async function retryScan(){if(!SCAN_BLOB)return toast('ไม่มีรูปแล้ว ลองเลือกรูปใหม่');const f=SCAN_BLOB;SCAN_LOCK=null;$('scanForm').innerHTML='';await analyzeScan(f);}
 async function scanLocal(){if(!SCAN_BLOB)return toast('ไม่มีรูปแล้ว ลองเลือกรูปใหม่');scKeepEdits();const keep=SCAN;$('tessBtn')&&$('tessBtn').remove();
   try{const r=await runTess(SCAN_BLOB);SCAN=Object.assign({},keep,r,{thumb:keep.thumb,pos:keep.pos,type:keep.type,canLocal:false});SCAN_LOCK=SCAN;$('scanProg').innerHTML='';renderScanForm();saveDraft();}
   catch(e){$('scanProg').innerHTML='';toast('😿 อ่านในเครื่องไม่ได้: '+(e.message||e));}}
 {const _sn=scanNext;scanNext=function(){clearDraft();SCAN_BLOB=null;return _sn.apply(this,arguments);};}
 document.addEventListener('input',e=>{if(e.target.closest&&e.target.closest('#scanForm')){clearTimeout(window._dft);window._dft=setTimeout(saveDraft,800);}});
-setTimeout(()=>{try{const d=JSON.parse(localStorage.getItem('hm_scan_draft')||'null');if(d&&!SCAN){go('scan');SCAN=d;SCAN_LOCK=d;renderScanForm();toast('กู้รายการที่ค้างไว้ 🧾');plog({scan:'draft restored'});}}catch(e){clearDraft();}},300);
+setTimeout(()=>{try{const d=JSON.parse(localStorage.getItem('hm_scan_draft')||'null');if(d&&!SCAN){go('home');SCAN=d;SCAN_LOCK=d;renderScanForm();toast('กู้รายการที่ค้างไว้');plog({scan:'draft restored'});}}catch(e){clearDraft();}},300);
 // shrink already-stored big images once per open
 setTimeout(async()=>{let n=0;const dl=u=>fetch(u).then(r=>r.blob());
   for(const r of DB.led){if(r['ใบเสร็จ']&&r['ใบเสร็จ'].length>50000){try{r['ใบเสร็จ']=(await compressImg(await dl(r['ใบเสร็จ']),320,.6)).url;n++;}catch(e){}}}
@@ -440,7 +461,7 @@ onScanFile=function(inp){let files=[];try{files=[...(inp.files||[])];}catch(e){}
   if(!files.length)return;
   const room=SCAN_MAX-(SCAN?SCANQ.length+1:0);if(room<=0)return toast('ยังมีรูปค้างอยู่ 5 รูป ทำให้เสร็จก่อนนะ');
   if(files.length>room){files=files.slice(0,room);toast(`เลือกได้ครั้งละ ${SCAN_MAX} รูป ใช้ ${room} รูปแรกนะ`);}
-  if(S.page!=='scan')go('scan');
+  if(S.page!=='home')go('home');
   const busy=!!SCAN||SIDX>=0;if(!busy){STRIP=[];SIDX=-1;SCANQ.length=0;}SCANQ.push(...files);files.forEach(()=>STRIP.push({st:'',thumb:''}));SCANN=STRIP.length;renderStrip();
   if(!busy)scanNext();else toast('เพิ่มเข้าคิว '+files.length+' รูป 🧾');};
 scanNext=function(){if(STRIP[SIDX]&&STRIP[SIDX].st==='cur')STRIP[SIDX].st='skip';

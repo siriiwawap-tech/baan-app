@@ -95,6 +95,7 @@ const LOCAL={
     if(e.date)r['วันที่']=e.date;if(e.type)r['ประเภท']=e.type;if(e.category)r['หมวดหมู่']=e.category;
     if(e.item!==undefined)r['รายการ']=e.item;if(e.amount!==undefined)r['จำนวนเงิน (บาท)']=num_(e.amount);
     if(e.method!==undefined)r['วิธีชำระ']=e.method;if(e.note!==undefined)r['หมายเหตุ']=e.note;
+    if(e.store!==undefined)r['ร้านค้า']=e.store;
     if(r['ประเภท']==='รายรับ'){r['เงินจากใคร']=e.from||'';delete r['ของใคร/จ่ายให้ใคร'];delete r['จ่ายโดย'];}
     else{r['ของใคร/จ่ายให้ใคร']=e.forWho||'';if(e.paidBy!==undefined)r['จ่ายโดย']=e.paidBy;delete r['เงินจากใคร'];}
     r.updatedAt=nowIso();r.id=ledId(r);persist();return {ok:true,row:r._row};},
