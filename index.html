@@ -49,6 +49,15 @@ h1,h2,h3{font-weight:600;margin:0}
 .btn.sm{min-height:40px;padding:8px 12px;font-size:15px;border-radius:12px}
 .btn.sec{background:#EFE6D8;color:var(--ink)}
 .scanlink{display:block;width:100%;margin-top:10px;background:none;border:none;color:var(--muted);font:inherit;font-size:14.5px;padding:10px;cursor:pointer;text-align:center}
+.editbtn{flex:0 0 auto;min-width:64px;min-height:40px;border:1px solid var(--line);background:#fff;border-radius:12px;font:inherit;font-size:14px;font-weight:600;color:var(--accent);cursor:pointer;padding:8px 10px}
+.navsum{display:block;width:100%;margin:4px 0 0;min-height:48px}
+.chart{width:100%;height:auto;display:block;margin-top:6px}
+.catbar{margin:8px 0}
+.catbar .top{display:flex;justify-content:space-between;gap:8px;font-size:14px}
+.catbar .track{height:10px;background:var(--bg);border-radius:99px;overflow:hidden;margin-top:4px}
+.catbar .track i{display:block;height:100%;background:var(--out);border-radius:99px}
+.failbox{background:#FBF3DC;border:1px solid #E6D09A;border-radius:14px;padding:12px;margin:8px 0}
+.failbox p{margin:0 0 10px}
 .calhead{display:flex;align-items:center;gap:8px;margin-bottom:8px}
 .calhead h2{flex:1;text-align:center;margin:0;font-size:17px}
 .calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
@@ -78,6 +87,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 .chip.on{background:#EFE6D8;border-color:var(--accent)}
 .seg{display:flex;background:var(--bg);padding:4px;border-radius:14px;gap:4px}
 .seg button{flex:1;border:none;background:none;padding:10px;border-radius:11px;font:inherit;font-size:16px;color:var(--muted);cursor:pointer;min-height:44px}
+.seg button.on{background:var(--accent);color:#fff}
 .seg button.on.in{background:var(--in);color:#fff}.seg button.on.out{background:var(--out);color:#fff}
 .page{display:none}.page.on{display:block}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(120px);background:#3D342C;color:#FFF8EE;
@@ -164,7 +174,14 @@ pre{white-space:pre-wrap;font-size:11px;max-height:240px;overflow:auto;backgroun
         <button class="btn in" type="button" onclick="openEntry('รายรับ')">+ รายรับ</button>
         <button class="btn out" type="button" onclick="openEntry('รายจ่าย')">+ รายจ่าย</button>
       </div>
-      <button class="scanlink" type="button" onclick="go('scan')">สแกนใบเสร็จหรือสลิป (ถ้าต้องการ)</button>
+      <div class="pickgrid">
+        <label for="scanFile" class="bigscan" role="button" onclick="scanPick('cam',1)"><span class="cam">📷</span><b>ถ่ายรูป</b></label>
+        <label for="scanLib" class="bigscan" role="button" onclick="scanPick('lib',1)"><span class="cam">🖼️</span><b>เลือกจากคลังรูป</b></label>
+      </div>
+      <div id="scanStrip" class="sstrip"></div>
+      <div id="scanProg"></div>
+      <div id="scanForm"></div>
+      <button class="btn full sec navsum" type="button" onclick="go('sum')">สรุปรายรับจ่าย</button>
     </div>
 
     <div class="card">
@@ -177,6 +194,20 @@ pre{white-space:pre-wrap;font-size:11px;max-height:240px;overflow:auto;backgroun
     </div>
 
     <div class="card">
+      <h2 id="dayTitle">รายการวันที่เลือก</h2>
+      <div class="kpis" style="margin-bottom:8px">
+        <div class="kpi in"><div class="l">รับ</div><div class="v" id="dInc">0 ฿</div></div>
+        <div class="kpi out"><div class="l">จ่าย</div><div class="v" id="dExp">0 ฿</div></div>
+        <div class="kpi"><div class="l">คงเหลือ</div><div class="v" id="dBal">0 ฿</div></div>
+      </div>
+      <div id="dayList"></div>
+      <div class="actions">
+        <button class="btn in" type="button" onclick="openEntry('รายรับ',null,S.selDay)">+ รายรับ</button>
+        <button class="btn out" type="button" onclick="openEntry('รายจ่าย',null,S.selDay)">+ รายจ่าย</button>
+      </div>
+    </div>
+
+    <div class="card">
       <h2>สรุปเดือนนี้</h2>
       <div class="monthsum">
         <div class="kpi in"><div class="l">รับ</div><div class="v" id="mInc">0 ฿</div></div>
@@ -184,27 +215,40 @@ pre{white-space:pre-wrap;font-size:11px;max-height:240px;overflow:auto;backgroun
         <div class="kpi"><div class="l">คงเหลือ</div><div class="v" id="mBal">0 ฿</div></div>
       </div>
     </div>
-
-    <div class="card">
-      <h2>รายการวันนี้</h2>
-      <div id="todayList"></div>
-    </div>
   </section>
 
-  <section class="page" id="p-scan">
+  <section class="page" id="p-sum">
     <button class="btn sm ghost" type="button" onclick="go('home')">‹ กลับหน้าหลัก</button>
     <div class="card">
-      <h2>สแกนใบเสร็จ</h2>
-      <p class="muted">ทางเลือกเสริม กรอกเองได้เร็วกว่าถ้าไม่มีบิล ตรวจยอดก่อนบันทึกทุกครั้ง</p>
-      <div class="pickgrid">
-        <label for="scanFile" class="bigscan" role="button" onclick="scanPick('cam',1)"><span class="cam">📷</span><b>ถ่ายรูป</b></label>
-        <label for="scanLib" class="bigscan" role="button" onclick="scanPick('lib',1)"><span class="cam">🖼️</span><b>เลือกจากคลังรูป</b></label>
+      <h2>สรุปรายรับจ่าย</h2>
+      <div class="seg" id="sumSeg">
+        <button type="button" data-m="day" class="on" onclick="setSumMode('day')">วัน</button>
+        <button type="button" data-m="week" onclick="setSumMode('week')">สัปดาห์</button>
+        <button type="button" data-m="month" onclick="setSumMode('month')">เดือน</button>
       </div>
-      <div id="scanStrip" class="sstrip"></div>
-      <div id="scanProg"></div>
-      <div id="scanForm"></div>
+      <div class="calhead" style="margin-top:12px">
+        <button class="btn sm ghost" type="button" onclick="sumMove(-1)" aria-label="ช่วงก่อน">‹</button>
+        <h2 id="sumTitle"></h2>
+        <button class="btn sm ghost" type="button" onclick="sumMove(1)" aria-label="ช่วงถัดไป">›</button>
+      </div>
+      <div class="kpis">
+        <div class="kpi in"><div class="l">รับ</div><div class="v" id="sInc">0 ฿</div></div>
+        <div class="kpi out"><div class="l">จ่าย</div><div class="v" id="sExp">0 ฿</div></div>
+        <div class="kpi"><div class="l">คงเหลือ</div><div class="v" id="sBal">0 ฿</div></div>
+      </div>
     </div>
-    <div class="card"><h2>บิลที่สแกนล่าสุด</h2><div id="scanRecent"></div></div>
+    <div class="card">
+      <h2>รับเทียบกับจ่าย</h2>
+      <div id="sumTrend"></div>
+    </div>
+    <div class="card">
+      <h2>จ่ายตามหมวด</h2>
+      <div id="sumCats"></div>
+    </div>
+    <div class="card">
+      <h2>รายการในช่วงนี้</h2>
+      <div id="sumList"></div>
+    </div>
   </section>
 
   <section class="page" id="p-set">
